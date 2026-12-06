@@ -20,10 +20,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Arcade Architecture Analysis
-        uses: arcade-agent/arcade-agent/actions/analyze@v0.4.2
+        uses: arcade-agent/arcade-agent/actions/analyze@v0.5.0
         with:
-          arcade-agent-version: "0.4.2"
+          arcade-agent-version: "0.5.0"
           source-path: "."
           language: rust
           run-secondary-analyses: "false"
           post-pr-comment: "true"
+          exclude-dirs: "ci,dashboard,develop,docs,e2e_test,integration_tests,perf,scripts"
