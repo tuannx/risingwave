@@ -1536,12 +1536,11 @@ impl DatabaseCheckpointControl {
             Some(Command::CreateSubscription {
                 subscription_id,
                 upstream_mv_table_id,
-                retention_second,
             }) => {
                 self.database_info.register_subscriber(
                     upstream_mv_table_id.as_job_id(),
                     subscription_id.as_subscriber_id(),
-                    SubscriberType::Subscription(retention_second),
+                    SubscriberType::Subscription,
                 );
                 let mutation = Some(Command::create_subscription_to_mutation(
                     upstream_mv_table_id,
@@ -1585,19 +1584,6 @@ impl DatabaseCheckpointControl {
                 )
             }
 
-            Some(Command::AlterSubscriptionRetention {
-                subscription_id,
-                upstream_mv_table_id,
-                retention_second,
-            }) => {
-                self.database_info.update_subscription_retention(
-                    upstream_mv_table_id.as_job_id(),
-                    subscription_id.as_subscriber_id(),
-                    retention_second,
-                );
-                self.apply_simple_command(None, "AlterSubscriptionRetention")
-            }
-
             Some(Command::ConnectorPropsChange(config)) => {
                 // PK-index commit pacing lives in Meta rather than in the sink executor.
                 for (object_id, properties) in &config {
@@ -1626,7 +1612,7 @@ impl DatabaseCheckpointControl {
                 staging_table_id,
                 trigger_time,
             }) => {
-                let mutation = Some(Command::refresh_to_mutation(table_id, associated_source_id));
+                let mutation = Some(Command::start_load_mutation(associated_source_id));
                 let actors = RefreshCycleActors::from_fragments(
                     self.database_info.job_fragment_infos(table_id.as_job_id()),
                 );
@@ -1647,11 +1633,8 @@ impl DatabaseCheckpointControl {
                 )
             }
 
-            Some(Command::ListFinish {
-                table_id: _,
-                associated_source_id,
-            }) => {
-                let mutation = Some(Command::list_finish_to_mutation(associated_source_id));
+            Some(Command::ListFinish { source_id }) => {
+                let mutation = Some(Command::list_finish_mutation(source_id));
                 self.apply_simple_command(mutation, "ListFinish")
             }
 

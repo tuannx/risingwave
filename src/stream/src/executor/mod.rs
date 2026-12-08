@@ -33,7 +33,6 @@ use prometheus::core::{AtomicU64, GenericCounter};
 use risingwave_common::array::StreamChunk;
 use risingwave_common::bitmap::Bitmap;
 use risingwave_common::catalog::{Schema, TableId};
-use risingwave_common::config::StreamingConfig;
 use risingwave_common::metrics::LabelGuardedMetric;
 use risingwave_common::row::OwnedRow;
 use risingwave_common::types::{DataType, Datum, DefaultOrd, ScalarImpl};
@@ -49,6 +48,7 @@ use risingwave_pb::expr::PbInputRef;
 use risingwave_pb::stream_plan::add_mutation::PbNewUpstreamSink;
 use risingwave_pb::stream_plan::barrier::BarrierKind;
 use risingwave_pb::stream_plan::barrier_mutation::Mutation as PbMutation;
+use risingwave_pb::stream_plan::load_mutation::Action as PbLoadAction;
 use risingwave_pb::stream_plan::stream_node::PbStreamKind;
 use risingwave_pb::stream_plan::throttle_mutation::ThrottleConfig;
 use risingwave_pb::stream_plan::update_mutation::{DispatcherUpdate, MergeUpdate};
@@ -375,12 +375,9 @@ pub enum Mutation {
     StartFragmentBackfill {
         fragment_ids: HashSet<FragmentId>,
     },
-    RefreshStart {
-        table_id: TableId,
-        associated_source_id: SourceId,
-    },
-    ListFinish {
-        associated_source_id: SourceId,
+    Load {
+        source_id: SourceId,
+        action: LoadAction,
     },
     LoadFinish {
         associated_source_id: SourceId,
@@ -393,6 +390,13 @@ pub enum Mutation {
         /// Split ID -> offset (JSON-encoded based on connector type)
         split_offsets: HashMap<String, String>,
     },
+}
+
+/// See [`risingwave_pb::stream_plan::LoadMutation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadAction {
+    Start,
+    ListFinish,
 }
 
 /// The generic type `M` is the mutation type of the barrier.
@@ -585,8 +589,7 @@ impl Barrier {
             | Mutation::DropSubscriptions { .. }
             | Mutation::ConnectorPropsChange(_)
             | Mutation::StartFragmentBackfill { .. }
-            | Mutation::RefreshStart { .. }
-            | Mutation::ListFinish { .. }
+            | Mutation::Load { .. }
             | Mutation::LoadFinish { .. }
             | Mutation::ResetSource { .. }
             | Mutation::InjectSourceOffsets { .. } => false,
@@ -755,44 +758,6 @@ impl Barrier {
                 },
             )
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use risingwave_common::util::epoch::test_epoch;
-
-    use super::*;
-
-    #[test]
-    fn test_has_more_downstream_fragments_for_new_dispatcher() {
-        let actor_id = ActorId::new(1);
-        let other_actor_id = ActorId::new(2);
-
-        let add_barrier =
-            Barrier::new_test_barrier(test_epoch(1)).with_mutation(Mutation::Add(AddMutation {
-                adds: HashMap::from([(actor_id, vec![PbDispatcher::default()])]),
-                ..Default::default()
-            }));
-        assert!(add_barrier.has_more_downstream_fragments(actor_id));
-        assert!(!add_barrier.has_more_downstream_fragments(other_actor_id));
-
-        let update_barrier = Barrier::new_test_barrier(test_epoch(2)).with_mutation(
-            Mutation::Update(UpdateMutation {
-                actor_new_dispatchers: HashMap::from([(actor_id, vec![PbDispatcher::default()])]),
-                ..Default::default()
-            }),
-        );
-        assert!(update_barrier.has_more_downstream_fragments(actor_id));
-        assert!(!update_barrier.has_more_downstream_fragments(other_actor_id));
-
-        let dispatcher_update_barrier = Barrier::new_test_barrier(test_epoch(3)).with_mutation(
-            Mutation::Update(UpdateMutation {
-                dispatchers: HashMap::from([(actor_id, vec![DispatcherUpdate::default()])]),
-                ..Default::default()
-            }),
-        );
-        assert!(!dispatcher_update_barrier.has_more_downstream_fragments(actor_id));
     }
 }
 
@@ -1020,18 +985,17 @@ impl Mutation {
                     fragment_ids: fragment_ids.iter().copied().collect(),
                 })
             }
-            Mutation::RefreshStart {
-                table_id,
-                associated_source_id,
-            } => PbMutation::RefreshStart(risingwave_pb::stream_plan::RefreshStartMutation {
-                table_id: *table_id,
-                associated_source_id: *associated_source_id,
-            }),
-            Mutation::ListFinish {
-                associated_source_id,
-            } => PbMutation::ListFinish(risingwave_pb::stream_plan::ListFinishMutation {
-                associated_source_id: *associated_source_id,
-            }),
+            Mutation::Load { source_id, action } => {
+                PbMutation::Load(risingwave_pb::stream_plan::LoadMutation {
+                    load_id: Some(risingwave_pb::stream_plan::LoadId {
+                        source_id: *source_id,
+                    }),
+                    action: Some(match action {
+                        LoadAction::Start => PbLoadAction::Start(Default::default()),
+                        LoadAction::ListFinish => PbLoadAction::ListFinish(Default::default()),
+                    }),
+                })
+            }
             Mutation::LoadFinish {
                 associated_source_id,
             } => PbMutation::LoadFinish(risingwave_pb::stream_plan::LoadFinishMutation {
@@ -1213,12 +1177,12 @@ impl Mutation {
                         .collect(),
                 }
             }
-            PbMutation::RefreshStart(refresh_start) => Mutation::RefreshStart {
-                table_id: refresh_start.table_id,
-                associated_source_id: refresh_start.associated_source_id,
-            },
-            PbMutation::ListFinish(list_finish) => Mutation::ListFinish {
-                associated_source_id: list_finish.associated_source_id,
+            PbMutation::Load(load) => Mutation::Load {
+                source_id: load.load_id.as_ref().unwrap().source_id,
+                action: match load.action.as_ref().unwrap() {
+                    PbLoadAction::Start(_) => LoadAction::Start,
+                    PbLoadAction::ListFinish(_) => LoadAction::ListFinish,
+                },
             },
             PbMutation::LoadFinish(load_finish) => Mutation::LoadFinish {
                 associated_source_id: load_finish.associated_source_id,
@@ -1230,7 +1194,6 @@ impl Mutation {
                 source_id: SourceId::from(inject.source_id),
                 split_offsets: inject.split_offsets.clone(),
             },
-            PbMutation::Load(_) => unimplemented!("load mutations are handled in the next layer"),
         };
         Ok(mutation)
     }
@@ -1823,7 +1786,6 @@ struct BuildInputContext {
     local_barrier_manager: LocalBarrierManager,
     metrics: Arc<StreamingMetrics>,
     fragment_id: FragmentId,
-    actor_config: Arc<StreamingConfig>,
 }
 
 impl BuildInputContext {
@@ -1832,14 +1794,12 @@ impl BuildInputContext {
         local_barrier_manager: LocalBarrierManager,
         metrics: Arc<StreamingMetrics>,
         fragment_id: FragmentId,
-        actor_config: Arc<StreamingConfig>,
     ) -> Self {
         Self {
             actor_id,
             local_barrier_manager,
             metrics,
             fragment_id,
-            actor_config,
         }
     }
 
@@ -1857,7 +1817,6 @@ impl BuildInputContext {
                 self.fragment_id,
                 upstream_actor,
                 upstream_fragment_id,
-                self.actor_config.clone(),
             )
             .await?;
 
@@ -1887,7 +1846,6 @@ impl DispatchBarrierBuffer {
         local_barrier_manager: LocalBarrierManager,
         metrics: Arc<StreamingMetrics>,
         fragment_id: FragmentId,
-        actor_config: Arc<StreamingConfig>,
     ) -> Self {
         Self {
             buffer: VecDeque::new(),
@@ -1900,7 +1858,6 @@ impl DispatchBarrierBuffer {
                 local_barrier_manager,
                 metrics,
                 fragment_id,
-                actor_config,
             )),
         }
     }
@@ -2021,5 +1978,43 @@ impl DispatchBarrierBuffer {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use risingwave_common::util::epoch::test_epoch;
+
+    use super::*;
+
+    #[test]
+    fn test_has_more_downstream_fragments_for_new_dispatcher() {
+        let actor_id = ActorId::new(1);
+        let other_actor_id = ActorId::new(2);
+
+        let add_barrier =
+            Barrier::new_test_barrier(test_epoch(1)).with_mutation(Mutation::Add(AddMutation {
+                adds: HashMap::from([(actor_id, vec![PbDispatcher::default()])]),
+                ..Default::default()
+            }));
+        assert!(add_barrier.has_more_downstream_fragments(actor_id));
+        assert!(!add_barrier.has_more_downstream_fragments(other_actor_id));
+
+        let update_barrier = Barrier::new_test_barrier(test_epoch(2)).with_mutation(
+            Mutation::Update(UpdateMutation {
+                actor_new_dispatchers: HashMap::from([(actor_id, vec![PbDispatcher::default()])]),
+                ..Default::default()
+            }),
+        );
+        assert!(update_barrier.has_more_downstream_fragments(actor_id));
+        assert!(!update_barrier.has_more_downstream_fragments(other_actor_id));
+
+        let dispatcher_update_barrier = Barrier::new_test_barrier(test_epoch(3)).with_mutation(
+            Mutation::Update(UpdateMutation {
+                dispatchers: HashMap::from([(actor_id, vec![DispatcherUpdate::default()])]),
+                ..Default::default()
+            }),
+        );
+        assert!(!dispatcher_update_barrier.has_more_downstream_fragments(actor_id));
     }
 }
