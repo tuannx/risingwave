@@ -11700,9 +11700,9 @@ dependencies = [
 
 [[package]]
 name = "prometheus-http-query"
-version = "0.9.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "936d26139d1671e3281b77333edfd37b1d76b1953123721942e9385ec5aeee00"
+checksum = "0b18704406767c35aec6bbbb21dfc76774d1bced420a4aa16e9e0168a7919e43"
 dependencies = [
  "enum-as-inner 0.6.1",
  "mime",
@@ -13009,7 +13009,6 @@ dependencies = [
  "either",
  "futures",
  "futures-async-stream",
- "futures-util",
  "iceberg",
  "itertools 0.14.0",
  "linkme",
@@ -13051,7 +13050,6 @@ dependencies = [
  "anyhow",
  "assert_matches",
  "async-trait",
- "bytes",
  "criterion",
  "either",
  "foyer",
@@ -13064,7 +13062,6 @@ dependencies = [
  "linkme",
  "madsim-tokio",
  "mysql_async",
- "opendal",
  "prometheus",
  "rand 0.9.5",
  "risingwave_batch",
@@ -13084,7 +13081,6 @@ dependencies = [
  "tokio-postgres",
  "tokio-stream 0.1.15",
  "tracing",
- "uuid",
  "workspace-hack",
 ]
 
